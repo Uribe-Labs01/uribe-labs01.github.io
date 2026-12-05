@@ -1352,6 +1352,7 @@
       { id: 'ocio', name: 'Ocio', em: '🎬', color: '#1fc8e0' },
       { id: 'compras', name: 'Compras', em: '🛍️', color: '#ff5b5b' },
       { id: 'viajes', name: 'Viajes', em: '✈️', color: '#14b8a6' },
+      { id: 'personales', name: 'Gastos personales', em: '👤', color: '#84cc16' },
       { id: 'suscripciones', name: 'Suscripciones', em: '🔁', color: '#e879f9' },
       { id: 'otros_g', name: 'Otros', em: '📦', color: '#8f97a8' }
     ],
@@ -1766,6 +1767,8 @@
   const BUD_GRP = Object.fromEntries(BUD_GROUPS.map(g => [g.id, g]));
   const BUD_OUT = '__fuera';
   const BUD_TRIP = '__viajes'; // los viajes se ven aparte: no cuentan en fijos ni variables
+  const BUD_PERS = '__personales'; // gastos personales: salen de los ahorros de cada uno, no del presupuesto
+  const BUD_APART = new Set(['viajes', 'personales']); // categorías que no pueden ir en una línea del presupuesto
   const BUD_STARTER = [
     ['Arriendo o hipoteca', 'fijo', '', 'vivienda'], ['Servicios (luz, agua, internet, celular)', 'fijo', '', 'servicios'],
     ['Suscripciones', 'fijo', 'spotify, netflix, youtube, disney, apple, google, prime video, hbo', 'suscripciones'],
@@ -1784,7 +1787,7 @@
       if (!name || !Number.isFinite(cents) || cents < 0 || cents > 1e11) continue;
       const id = okId(l.id) && !ids.has(l.id) ? l.id : 'b' + uid();
       ids.add(id);
-      const cat = String(l.cat || '').split(',').map(c => c.trim()).filter(c => CAT_BY_ID[c] && CAT_BY_ID[c].type === 'expense' && c !== 'viajes').join(',');
+      const cat = String(l.cat || '').split(',').map(c => c.trim()).filter(c => CAT_BY_ID[c] && CAT_BY_ID[c].type === 'expense' && !BUD_APART.has(c)).join(',');
       out.push({ id, name, grp: BUD_GRP[l.grp] ? l.grp : 'var', cents, kw: String(l.kw || '').slice(0, 400), cat });
     }
     return out;
@@ -1841,6 +1844,7 @@
   function budLineOf(t) {
     if (t.type !== 'expense') return refundLineOf(t);
     if (t.cat === 'viajes') return BUD_TRIP;
+    if (t.cat === 'personales') return BUD_PERS;
     const L = budCompiled(), nd = budNorm(t.desc);
     for (const l of L) if (l.kws.some(k => kwHit(nd, k))) return l.id;
     for (const l of L) if (l.cats.includes(t.cat)) return l.id;
@@ -1851,7 +1855,7 @@
   function budMatch(t, key) {
     const id = budLineOf(t);
     if (!key.startsWith('g:')) return id === key;
-    if (!id || id === BUD_OUT || id === BUD_TRIP) return false;
+    if (!id || id === BUD_OUT || id === BUD_TRIP || id === BUD_PERS) return false;
     const l = budCompiled().find(x => x.id === id);
     return !!l && budShowGrp(l.grp) === key.slice(2);
   }
@@ -2029,6 +2033,8 @@
     frag.appendChild(budRow({ name: 'Total del presupuesto', b: tb, s: ts, cls: 'tot' }));
     const trip = S(BUD_TRIP);
     if (trip) frag.appendChild(budRow({ id: BUD_TRIP, name: 'Viajes · aparte, no cuenta en el presupuesto', b: null, s: trip, n: count.get(BUD_TRIP) || 0, cls: 'line' }));
+    const pers = S(BUD_PERS);
+    if (pers) frag.appendChild(budRow({ id: BUD_PERS, name: 'Gastos personales · aparte, salen de los ahorros de cada uno', b: null, s: pers, n: count.get(BUD_PERS) || 0, cls: 'line' }));
     const out = S(BUD_OUT);
     if (out) {
       frag.appendChild(budRow({ id: BUD_OUT, name: 'Fuera del presupuesto', b: null, s: out, n: count.get(BUD_OUT) || 0, cls: 'line' }));
@@ -2068,7 +2074,7 @@
     const d = document.createElement('div'); d.className = 'bud-ed';
     const uidn = uid();
     const grpOpts = BUD_GROUPS.map(g => `<option value="${g.id}">${g.name}</option>`).join('');
-    const catOpts = '<option value="">— Ninguna —</option>' + CATS.expense.filter(c => c.id !== 'viajes').map(c => `<option value="${c.id}">${c.em} ${c.name}</option>`).join('');
+    const catOpts = '<option value="">— Ninguna —</option>' + CATS.expense.filter(c => !BUD_APART.has(c.id)).map(c => `<option value="${c.id}">${c.em} ${c.name}</option>`).join('');
     d.innerHTML = `
       <div class="nmf"><label for="bn${uidn}">Línea</label><input class="input bn" id="bn${uidn}" maxlength="40" placeholder="Ej.: Mercado"></div>
       <div><label for="ba${uidn}">Al mes</label><input class="input ba" id="ba${uidn}" inputmode="decimal" placeholder="0"></div>
