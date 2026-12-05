@@ -1179,6 +1179,11 @@
       <input class="input" type="date" id="budAnchor" style="max-width:220px">
       <p class="note" style="margin:6px 0 0">Una fecha cualquiera en que les pagaron: la quincena (o la semana) empieza ese día. Los montos se siguen escribiendo <b>al mes</b> y la app los convierte: al mes × 12 ÷ 26 por quincena, × 12 ÷ 52 por semana.</p>
     </div>
+    <div class="field" style="margin:4px 0 12px">
+      <label for="budCarry">Pasar el saldo de gastos fijos desde <span class="opt">(opcional)</span></label>
+      <input class="input" type="date" id="budCarry" style="max-width:220px">
+      <p class="note" style="margin:6px 0 0">Desde esta fecha, lo que sobre en gastos fijos se suma al periodo siguiente y lo que falte se resta. Así, si una suscripción se cobra unos días antes o después, se compensa sola. Déjalo vacío para no pasar el saldo.</p>
+    </div>
     <div id="budEdit"></div>
     <button type="button" class="btn ghost" id="budAdd" style="width:100%">+ Agregar línea</button>
     <p class="err" id="eBud" role="alert"></p>
@@ -1856,11 +1861,47 @@
     if (!c || typeof c !== 'object') return null;
     const per = ['semana', 'quincena', 'mes'].includes(c.per) ? c.per : 'mes';
     const anchor = typeof c.anchor === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c.anchor) && !isNaN(parseISO(c.anchor)) ? c.anchor : null;
-    return { per, anchor };
+    const out = { per, anchor };
+    // Desde qué fecha el saldo de gastos fijos pasa al periodo siguiente (null = apagado; sin la clave = el de fábrica)
+    if ('carryFrom' in c) out.carryFrom = typeof c.carryFrom === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c.carryFrom) && !isNaN(parseISO(c.carryFrom)) ? c.carryFrom : null;
+    return out;
   }
   // Para la versión del hogar, build.py cambia esta línea por la quincena de pago
   const DEFAULT_CYCLE = null;
   const budCycle = () => state.budCycle || DEFAULT_CYCLE || { per: 'mes', anchor: null };
+  // Para la versión del hogar, build.py pone aquí la fecha desde la que se arrastra el saldo de fijos
+  const DEFAULT_CARRY = null;
+  const carryFrom = () => { const c = budCycle(); return 'carryFrom' in c ? c.carryFrom : DEFAULT_CARRY; };
+  const monthsBetween = (a, b) => { const [ay, am] = a.split('-').map(Number), [by, bm] = b.split('-').map(Number); return (by - ay) * 12 + (bm - am); };
+  // Saldo de gastos fijos que viene de periodos anteriores: lo presupuestado menos lo cobrado,
+  // sumado desde el periodo que contiene carryFrom hasta justo antes del periodo que se está viendo.
+  function fijoCarry(lines, R, months) {
+    const from = carryFrom();
+    const fl = lines.filter(l => l.grp === 'fijo');
+    if (!from || !fl.length) return null;
+    let start, target, periods, perB;
+    if (R) {
+      const c = budCycle(), P = BUD_PER[c.per], anchor = c.anchor || '2024-01-01';
+      start = addDaysISO(anchor, Math.floor(daysBetween(anchor, from) / P.days) * P.days);
+      target = R.start;
+      periods = Math.round(daysBetween(start, target) / P.days);
+      perB = fl.reduce((a, l) => a + Math.round(l.cents * P.f), 0);
+    } else {
+      start = monthKey(from) + '-01';
+      target = months[0] + '-01';
+      periods = monthsBetween(monthKey(from), months[0]);
+      perB = fl.reduce((a, l) => a + l.cents, 0);
+    }
+    if (periods <= 0) return { cents: 0, periods: 0, start };
+    const ids = new Set(fl.map(l => l.id));
+    let s = 0;
+    for (const t of state.tx) {
+      if (t.date < start || t.date >= target) continue;
+      const id = budLineOf(t);
+      if (ids.has(id)) s += t.type === 'expense' ? t.cents : -t.cents;
+    }
+    return { cents: perB * periods - s, periods, start };
+  }
   const addDaysISO = (iso, n) => { const d = parseISO(iso); d.setDate(d.getDate() + n); return isoOf(d); };
   function budRange(off = ui.budOff) {
     const c = budCycle(), P = BUD_PER[c.per];
@@ -1964,8 +2005,17 @@
     }
     const past = R ? R.end < today : months.every(m => m < cur);
     if (vb > 0) box('main', avail < 0 ? 'Se pasaron en variables' : past ? 'Sobró en variables' : 'Disponible para gastar', fmtR(Math.abs(avail)), avail >= 0 ? 'ok' : 'over', sub);
-    if (grp.fijo.b > 0) box('', past ? 'Fijos que no se cobraron' : 'Fijos por pagar', fmtR(grp.fijo.pend), '', `de ${fmtR(grp.fijo.b)} en gastos fijos · ya pagaron ${fmtR(grp.fijo.s)}`);
-    const tb = grp.fijo.b + vb, ts = grp.fijo.s + vs;
+    const carry = fijoCarry(lines, R, months), cv = carry ? carry.cents : 0;
+    const fb = grp.fijo.b + cv, perW = R ? R.per : 'mes', fem = perW !== 'mes';
+    const nextP = (fem ? 'a la ' : 'al ') + perW + ' siguiente';
+    const signed = (c) => (c >= 0 ? '+' : '−') + fmtR(Math.abs(c));
+    if (carry && grp.fijo.b > 0) {
+      const q = fb - grp.fijo.s;
+      const from = cv ? ` (${fmtR(grp.fijo.b)} de ${fem ? 'esta' : 'este'} ${perW} ${cv >= 0 ? '+' : '−'} ${fmtR(Math.abs(cv))} que venía)` : '';
+      box('', q < 0 ? 'Se pasaron en fijos' : past ? 'Sobró en fijos' : 'Fijos por pagar', fmtR(Math.abs(q)), q < 0 ? 'over' : '',
+        `de ${fmtR(fb)} en gastos fijos${from} · ya pagaron ${fmtR(grp.fijo.s)} · el saldo pasa ${nextP}`);
+    } else if (grp.fijo.b > 0) box('', past ? 'Fijos que no se cobraron' : 'Fijos por pagar', fmtR(grp.fijo.pend), '', `de ${fmtR(grp.fijo.b)} en gastos fijos · ya pagaron ${fmtR(grp.fijo.s)}`);
+    const tb = fb + vb, ts = grp.fijo.s + vs;
     box('', 'Total del presupuesto', `${tb ? Math.round(ts / tb * 100) : 0} % usado`, ts > tb ? 'over' : '', `gastado ${fmtR(ts)} de ${fmtR(tb)}`);
 
     // Tabla: solo dos filas con totales, fijos y variables (entretenimiento va dentro de variables)
@@ -1974,7 +2024,7 @@
     frag.appendChild(budRow({ name: '', hd: true, cls: 'hd' }));
     const cnt = (ids) => ids.reduce((a, id) => a + (count.get(id) || 0), 0);
     const fijoIds = grp.fijo.lines.map(x => x.l.id), varIds = [...grp.var.lines, ...grp.ocio.lines].map(x => x.l.id);
-    if (fijoIds.length) frag.appendChild(budRow({ id: 'g:fijo', name: 'Gastos fijos', b: grp.fijo.b, s: grp.fijo.s, n: cnt(fijoIds), bar: true, cls: 'line' }));
+    if (fijoIds.length) frag.appendChild(budRow({ id: 'g:fijo', name: 'Gastos fijos', b: fb, s: grp.fijo.s, n: cnt(fijoIds), bar: true, cls: 'line', note: cv ? `Incluye ${signed(cv)} que venía de antes` : '' }));
     if (varIds.length) frag.appendChild(budRow({ id: 'g:var', name: 'Gastos variables', b: vb, s: vs, n: cnt(varIds), bar: true, cls: 'line' }));
     frag.appendChild(budRow({ name: 'Total del presupuesto', b: tb, s: ts, cls: 'tot' }));
     const trip = S(BUD_TRIP);
@@ -1987,6 +2037,7 @@
     $('#budFoot').textContent = R
       ? `Presupuesto de la ${R.per} = el monto al mes × 12 ÷ ${R.div}. ` + (budCycle().anchor ? '' : 'Elige el día de pago en «Editar presupuesto» para que empiece ese día. ') + 'No depende del mes elegido arriba. Toca una fila para ver sus movimientos abajo.'
       : (state.period === 'all' ? 'Se muestra el mes actual. ' : '') + (n > 1 ? 'El presupuesto se multiplica por 3 meses. ' : '') + 'Toca una fila para ver sus movimientos abajo.';
+    if (carry) $('#budFoot').textContent += ` Lo que sobra o falta en gastos fijos pasa ${nextP} (cuenta desde el ${dayMonFmt.format(parseISO(carry.start))}).`;
   }
   $('#budTable').addEventListener('click', (e) => {
     const row = e.target.closest('button.bud-row');
@@ -2041,6 +2092,7 @@
     for (const l of lines) box.appendChild(budEdRow(l));
     $('#eBud').textContent = '';
     $('#budAnchor').value = budCycle().anchor || '';
+    $('#budCarry').value = carryFrom() || '';
     if (typeof budDlg.showModal === 'function') budDlg.showModal(); else budDlg.setAttribute('open', '');
   }
   $('#budEditBtn').addEventListener('click', openBudget);
@@ -2068,6 +2120,8 @@
     state.budget = cleanBudget(out);
     const anc = $('#budAnchor').value;
     if (anc !== (budCycle().anchor || '')) { state.budCycle = cleanCycle({ ...budCycle(), anchor: anc || null }); ui.budOff = 0; }
+    const car = $('#budCarry').value;
+    if (car !== (carryFrom() || '')) state.budCycle = cleanCycle({ ...budCycle(), carryFrom: car || null });
     ui.bud = null;
     save(); renderAll(); budDlg.close();
     showToast(out.length ? 'Presupuesto guardado' : 'Presupuesto borrado');
