@@ -809,6 +809,15 @@
             <div class="chips" id="fCat" role="radiogroup" aria-labelledby="catLabel"></div>
           </div>
 
+          <div class="field" id="fWhoField" hidden>
+            <span class="field-label" id="fWhoLabel">¿De quién es este gasto personal?</span>
+            <div class="mini-seg owner-pick" id="fWho" role="radiogroup" aria-labelledby="fWhoLabel">
+              <button type="button" role="radio" data-owner="su" aria-checked="false" aria-pressed="false">Persona 1</button>
+              <button type="button" role="radio" data-owner="lj" aria-checked="false" aria-pressed="false">Persona 2</button>
+            </div>
+            <p class="err" id="eWho" role="alert"></p>
+          </div>
+
           <div class="actions">
             <button type="button" class="btn ghost" id="cancelEdit" hidden>Cancelar</button>
             <button type="submit" class="btn primary" id="submitBtn"><svg aria-hidden="true"><use href="#i-plus"/></svg><span>Agregar gasto</span></button>
@@ -1415,7 +1424,8 @@
       desc: String(t.desc || '').slice(0, 80).trim() || catInfo(cat).name,
       created: Number(t.created) || Date.now(),
       ...(t.acct ? { acct: String(t.acct).slice(0, 40) } : {}),
-      ...(t.imp ? { imp: String(t.imp).slice(0, 20) } : {})
+      ...(t.imp ? { imp: String(t.imp).slice(0, 20) } : {}),
+      ...(cat === 'personales' && (t.who === 'su' || t.who === 'lj') ? { who: t.who } : {})
     };
   }
 
@@ -2034,7 +2044,15 @@
     const trip = S(BUD_TRIP);
     if (trip) frag.appendChild(budRow({ id: BUD_TRIP, name: 'Viajes · aparte, no cuenta en el presupuesto', b: null, s: trip, n: count.get(BUD_TRIP) || 0, cls: 'line' }));
     const pers = S(BUD_PERS);
-    if (pers) frag.appendChild(budRow({ id: BUD_PERS, name: 'Gastos personales · aparte, salen de los ahorros de cada uno', b: null, s: pers, n: count.get(BUD_PERS) || 0, cls: 'line' }));
+    if (pers) {
+      let note = '';
+      if (isCouple()) {
+        const by = { su: 0, lj: 0, '': 0 };
+        for (const t of state.tx) if (t.type === 'expense' && t.cat === 'personales' && inBud(t)) by[t.who === 'su' || t.who === 'lj' ? t.who : ''] += t.cents;
+        note = [['su', PEOPLE.su], ['lj', PEOPLE.lj], ['', 'Sin asignar']].filter(([k]) => by[k]).map(([k, nm]) => `${nm} ${fmtR(by[k])}`).join(' · ');
+      }
+      frag.appendChild(budRow({ id: BUD_PERS, name: 'Gastos personales · aparte, salen de los ahorros de cada uno', b: null, s: pers, n: count.get(BUD_PERS) || 0, cls: 'line', note }));
+    }
     const out = S(BUD_OUT);
     if (out) {
       frag.appendChild(budRow({ id: BUD_OUT, name: 'Fuera del presupuesto', b: null, s: out, n: count.get(BUD_OUT) || 0, cls: 'line' }));
@@ -2223,6 +2241,7 @@
     ic.textContent = ci.em;
     ic.style.background = ci.color + '22';
     row.querySelector('.tx-d').textContent = t.desc;
+    if (t.who && isCouple()) row.querySelector('.tx-d').appendChild(ownerChip(t.who));
     row.querySelector('.tx-d').title = t.desc;
     row.querySelector('.tx-c').textContent = `${ci.name} · ${t.type === 'income' ? 'Ingreso' : 'Gasto'}${t.acct ? ' · 💳 ' + t.acct : ''}`;
     const a = row.querySelector('.tx-a');
@@ -2253,11 +2272,21 @@
       w.querySelector('label span:last-child').textContent = c.name;
       const inp = w.querySelector('input');
       inp.checked = c.id === selected;
-      inp.addEventListener('change', () => { lastCat[type] = c.id; });
+      inp.addEventListener('change', () => { lastCat[type] = c.id; updateWho(); });
       box.appendChild(w);
     }
     if (!box.querySelector('input:checked')) box.querySelector('input').checked = true;
+    updateWho();
   }
+  // Gastos personales: con dos personas, se elige de quién es (sale de los ahorros de esa persona)
+  const whoOn = () => isCouple() && getType() === 'expense' && !!form.querySelector('input[name="cat"][value="personales"]:checked');
+  function updateWho() {
+    const f = $('#fWhoField');
+    if (!f) return;
+    f.hidden = !whoOn();
+    if (f.hidden) $('#eWho').textContent = '';
+  }
+  const getWho = () => { const b = document.querySelector('#fWho button[aria-pressed="true"]'); return b ? b.dataset.owner : ''; };
   function updateSubmitLabel() {
     $('#submitBtn span').textContent = ui.editingId ? 'Guardar cambios' : getType() === 'income' ? 'Agregar ingreso' : 'Agregar gasto';
     $('#submitBtn svg').style.display = ui.editingId ? 'none' : '';
@@ -2321,6 +2350,15 @@
     const type = getType();
     const catEl = form.querySelector('input[name="cat"]:checked');
     const cat = catEl ? catEl.value : (type === 'income' ? 'otros_i' : 'otros_g');
+    const who = whoOn() ? getWho() : '';
+    if (whoOn() && !who) {
+      $('#eWho').textContent = 'Elige de quién es este gasto.';
+      const card = $('#formCard');
+      card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
+      $('#fWho button').focus();
+      return;
+    }
+    $('#eWho').textContent = '';
 
     let t;
     if (ui.editingId) {
@@ -2328,10 +2366,12 @@
       if (!t) { cancelEdit(); return; }
       const prevCat = t.cat, prevType = t.type;
       Object.assign(t, { type, desc, cents, cat, date });
+      if (who) t.who = who; else if (cat !== 'personales') delete t.who;
       ui.editingId = null;
       // Al cambiar la categoría de un movimiento guardado, la app aprende la regla
       // (como al importar) y ofrece pasar a la nueva categoría los demás iguales.
-      const k = (cat !== prevCat || type !== prevType) ? ruleKey(desc) : '';
+      // Gastos personales es la excepción: en la misma tienda puede haber compras de la familia.
+      const k = (cat !== prevCat || type !== prevType) && cat !== 'personales' ? ruleKey(desc) : '';
       if (k) {
         state.rules[k] = cat;
         const same = prevType === type ? state.tx.filter(o => o !== t && o.type === type && o.cat === prevCat && ruleKey(o.desc) === k) : [];
@@ -2354,7 +2394,7 @@
         } else showToast(`Cambios guardados. Los próximos «${desc.length > 24 ? desc.slice(0, 24) + '…' : desc}» irán a ${cName}`);
       } else showToast('Cambios guardados');
     } else {
-      t = { id: uid(), type, desc, cents, cat, date, created: Date.now() };
+      t = { id: uid(), type, desc, cents, cat, date, created: Date.now(), ...(who ? { who } : {}) };
       state.tx.push(t);
       showToast(type === 'income' ? `Ingreso de ${fmt(cents)} anotado` : `Gasto de ${fmt(cents)} anotado`);
     }
@@ -2377,6 +2417,7 @@
     fDate.value = todayISO();
     for (const [inp, err] of [[fDesc, '#eDesc'], [fAmount, '#eAmount'], [fDate, '#eDate']]) setErr(inp, err, '');
     $('#amountHint').textContent = '';
+    setPick('#fWho', ''); $('#eWho').textContent = '';
     ui.editingId = null;
     $('#formTitle').textContent = 'Nuevo movimiento';
     $('#cancelEdit').hidden = true;
@@ -2390,6 +2431,7 @@
     ui.editingId = id;
     form.elements.type.value = t.type;
     lastCat[t.type] = t.cat;
+    setPick('#fWho', t.who || '');
     renderCatChips(t.type, t.cat);
     fDesc.value = t.desc;
     fAmount.value = amountToInput(t.cents);
@@ -2792,6 +2834,7 @@
     for (const b of document.querySelectorAll('[data-owner="su"], [data-owner="lj"]')) b.textContent = PEOPLE[b.dataset.owner] || (b.dataset.owner === 'su' ? 'Persona 1' : 'Persona 2');
     document.querySelector('.owner-seg').hidden = !couple;
     $('#iOwner').closest('.field').hidden = !couple;
+    updateWho();
     $('#opOwnerField').dataset.couple = couple ? '1' : '';
     $('#grpOwner').hidden = !couple;
     $('#addPeople').hidden = couple;
@@ -2845,6 +2888,7 @@
     }
   }
   const getPick = (groupSel) => (document.querySelector(groupSel + ' button[aria-pressed="true"]') || {}).dataset?.owner || 'su';
+  for (const b of document.querySelectorAll('#fWho button')) b.addEventListener('click', () => { setPick('#fWho', b.dataset.owner); $('#eWho').textContent = ''; });
   for (const sel of ['#iOwner', '#opOwner']) {
     for (const b of document.querySelectorAll(sel + ' button')) b.addEventListener('click', () => { setPick(sel, b.dataset.owner); if (sel === '#iOwner') inv.formOwner = b.dataset.owner; });
   }
@@ -4453,7 +4497,7 @@
   }
   function guessCat(desc, type) {
     const k = ruleKey(desc);
-    const learned = k && state.rules[k];
+    const learned = k && state.rules[k] !== 'personales' && state.rules[k];
     if (learned && CAT_BY_ID[learned] && CAT_BY_ID[learned].type === type) return learned;
     const n = ' ' + norm(desc) + ' ';
     // Compra en otro país: el extracto trae el monto en otra moneda (p. ej. «103100 COP», «EUR 45,00»).
@@ -4762,7 +4806,7 @@
       s.value = r.cat;
       s.addEventListener('change', () => {
         r.cat = s.value;
-        const k = ruleKey(r.desc);
+        const k = r.cat === 'personales' ? '' : ruleKey(r.desc); // personales no crea regla
         if (k) {
           state.rules[k] = r.cat;
           // aplica lo aprendido a los demás movimientos parecidos de este extracto
