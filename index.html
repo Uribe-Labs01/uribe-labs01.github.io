@@ -1856,7 +1856,14 @@
     if (t.cat === 'viajes') return BUD_TRIP;
     if (t.cat === 'personales') return BUD_PERS;
     const L = budCompiled(), nd = budNorm(t.desc);
-    for (const l of L) if (l.kws.some(k => kwHit(nd, k))) return l.id;
+    const hit = L.find(l => l.kws.some(k => kwHit(nd, k)));
+    // Las suscripciones siempre son gasto fijo: si la palabra del extracto las manda a una línea
+    // variable (p. ej. «amazon» en compras), van a la línea fija que tenga la categoría Suscripciones.
+    if (t.cat === 'suscripciones' && (!hit || hit.grp !== 'fijo')) {
+      const f = L.find(l => l.grp === 'fijo' && l.cats.includes('suscripciones'));
+      if (f) return f.id;
+    }
+    if (hit) return hit.id;
     for (const l of L) if (l.cats.includes(t.cat)) return l.id;
     return BUD_OUT;
   }
